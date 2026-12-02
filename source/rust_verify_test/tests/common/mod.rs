@@ -60,6 +60,9 @@ pub struct TestErr {
 pub struct CodegraphOutput {
     pub proofs: Option<String>,
     pub files: Option<String>,
+    /// The entry file's bytes as written to the test directory, so a test can check the
+    /// emitted spans against the original file.
+    pub entry_source: Vec<u8>,
 }
 
 /// The cargo profile directory (e.g., `target-verus/debug`) that contains the Verus build
@@ -246,7 +249,8 @@ pub fn verify_files_vstd_all_diags(
         let dir = test_input_dir.join("codegraph");
         let read =
             |suffix: &str| std::fs::read_to_string(dir.join(format!("{krate}.{suffix}.tsv"))).ok();
-        Some(CodegraphOutput { proofs: read("proofs"), files: read("files") })
+        let entry_source = std::fs::read(test_input_dir.join(&entry_file)).unwrap_or_default();
+        Some(CodegraphOutput { proofs: read("proofs"), files: read("files"), entry_source })
     } else {
         None
     };

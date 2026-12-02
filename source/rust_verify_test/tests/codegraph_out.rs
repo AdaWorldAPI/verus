@@ -105,3 +105,31 @@ test_verify_one_file_with_options! {
         assert_eq!(row(&rows, "bad::contradiction").0, "UNCHECKED");
     }
 }
+
+/// rustc normalizes CRLF to LF before it computes positions. The emitted span must be an offset
+/// into the original file, so it must still cover the function when every line ends in CRLF.
+#[test]
+fn test_codegraph_out_spans_are_original_offsets_under_crlf() {
+    let code = verus_code! {
+        mod m {
+            use vstd::prelude::*;
+            pub proof fn early() ensures true {}
+            pub proof fn middle() ensures true {}
+            pub proof fn crlf_late() ensures true {}
+        }
+    }
+    .replace('\n', "\r\n");
+    let res = verify_one_file(
+        "test_codegraph_out_spans_are_original_offsets_under_crlf",
+        code,
+        &["--codegraph-out"],
+    )
+    .expect("verifies");
+    let out = res.codegraph_output.expect("--codegraph-out output");
+    let rows = rows(&out.proofs);
+    let r = rows.iter().find(|r| r[3] == "m::crlf_late").expect("row");
+    let (start, end): (usize, usize) = (r[5].parse().unwrap(), r[6].parse().unwrap());
+    let text = std::str::from_utf8(&out.entry_source[start..end]).expect("utf-8 span");
+    assert!(text.starts_with("pub proof fn crlf_late"), "span covers {text:?}");
+    assert!(text.ends_with('}'), "span covers {text:?}");
+}
