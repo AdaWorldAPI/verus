@@ -52,6 +52,14 @@ pub struct TestErr {
     pub notes: Vec<Diagnostic>,
     pub expand_errors_notes: Vec<Diagnostic>, // produced by the `--expand-errors` flag
     pub json_output: Option<serde_json::Value>, // captured when `--output-json` is used
+    pub codegraph_output: Option<CodegraphOutput>, // captured when `--codegraph-out` is used
+}
+
+/// The files `--codegraph-out` wrote for the test crate; `None` for a file that was not written.
+#[derive(Clone, Debug)]
+pub struct CodegraphOutput {
+    pub proofs: Option<String>,
+    pub files: Option<String>,
 }
 
 /// The cargo profile directory (e.g., `target-verus/debug`) that contains the Verus build
@@ -232,6 +240,16 @@ pub fn verify_files_vstd_all_diags(
     let run =
         run_verus(options, &test_input_dir, &test_input_dir.join(&entry_file), import_vstd, true);
     let rust_output = std::str::from_utf8(&run.stderr[..]).unwrap().trim();
+    let codegraph_output = if options.contains(&"--codegraph-out") {
+        let krate =
+            options.iter().find_map(|o| o.strip_prefix("--crate-name=")).unwrap_or("test_crate");
+        let dir = test_input_dir.join("codegraph");
+        let read =
+            |suffix: &str| std::fs::read_to_string(dir.join(format!("{krate}.{suffix}.tsv"))).ok();
+        Some(CodegraphOutput { proofs: read("proofs"), files: read("files") })
+    } else {
+        None
+    };
     let json_output = if options.contains(&"--output-json") {
         let stdout_str = std::str::from_utf8(&run.stdout[..]).unwrap_or("").trim();
         serde_json::from_str(stdout_str).ok()
@@ -268,11 +286,9 @@ pub fn verify_files_vstd_all_diags(
         }
     }
 
-    if is_failure {
-        Err(TestErr { errors, warnings, notes, expand_errors_notes, json_output })
-    } else {
-        Ok(TestErr { errors, warnings, notes, expand_errors_notes, json_output })
-    }
+    let result =
+        TestErr { errors, warnings, notes, expand_errors_notes, json_output, codegraph_output };
+    if is_failure { Err(result) } else { Ok(result) }
 }
 
 pub fn parse_diags(
@@ -415,6 +431,12 @@ pub fn run_verus_with_crate_args(
             verus_args.push("2".to_string());
         } else if *option == "--compile" {
             verus_args.push("--compile".to_string());
+        } else if *option == "--codegraph-out" {
+            // Absolute: the verifier does not run in the test's directory.
+            verus_args.push("--codegraph-out".to_string());
+            verus_args.push(test_dir.join("codegraph").to_str().expect("utf-8 path").to_string());
+            verus_args.push("--codegraph-root".to_string());
+            verus_args.push(test_dir.to_str().expect("utf-8 path").to_string());
         } else if *option == "--no-external-by-default" {
             no_external_by_default = true;
         } else if *option == "--no-lifetime" {
@@ -912,7 +934,14 @@ pub fn verify_crates_with_deps(
         let mut is_failure = !run.status.success();
         let (warnings, notes) =
             parse_diags(rust_output, &mut errors, &mut expand_errors_notes, &mut is_failure);
-        let result = TestErr { errors, warnings, notes, expand_errors_notes, json_output: None };
+        let result = TestErr {
+            errors,
+            warnings,
+            notes,
+            expand_errors_notes,
+            json_output: None,
+            codegraph_output: None,
+        };
         if is_failure {
             eprintln!(
                 "crate {crate_name} failed; the input directory is {}",

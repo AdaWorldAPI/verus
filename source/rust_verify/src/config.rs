@@ -203,6 +203,8 @@ pub struct ArgsX {
     pub time: bool,
     pub time_expanded: bool,
     pub output_json: bool,
+    pub codegraph_out: Option<String>,
+    pub codegraph_root: Option<String>,
     pub rlimit: f32,
     pub smt_options: Vec<(String, String)>,
     pub multiple_errors: u32,
@@ -253,6 +255,8 @@ impl ArgsX {
             time: Default::default(),
             time_expanded: Default::default(),
             output_json: Default::default(),
+            codegraph_out: Default::default(),
+            codegraph_root: Default::default(),
             rlimit: f32::INFINITY, // NOTE: default rlimit is infinity
             smt_options: Default::default(),
             multiple_errors: Default::default(),
@@ -399,6 +403,17 @@ pub struct VerusCli {
     /// Emit verification results and timing as json
     #[arg(long)]
     pub output_json: bool,
+
+    /// Write one verdict row per local exec and proof function to
+    /// <DIRECTORY>/<crate>.proofs.tsv, and the digest of each source file those
+    /// functions sit in to <DIRECTORY>/<crate>.files.tsv
+    #[arg(long, value_name = "DIRECTORY")]
+    pub codegraph_out: Option<String>,
+
+    /// With --codegraph-out: record source paths relative to this directory (default: the
+    /// current directory). A function in a file outside it gets no site.
+    #[arg(long, value_name = "DIRECTORY", requires = "codegraph_out")]
+    pub codegraph_root: Option<String>,
 
     /// Set SMT resource limit (roughly in seconds)
     #[arg(long, value_name = "FLOAT", default_value_t = DEFAULT_RLIMIT_SECS, value_parser = parse_rlimit)]
@@ -786,6 +801,8 @@ pub fn parse_args_with_imports(
         time: cli.time || cli.time_expanded,
         time_expanded: cli.time_expanded,
         output_json: cli.output_json,
+        codegraph_out: cli.codegraph_out.clone(),
+        codegraph_root: cli.codegraph_root.clone(),
         rlimit: cli.rlimit,
         smt_options: cli.smt_option.iter().map(split_pair_eq).collect(),
         multiple_errors: cli.multiple_errors,
