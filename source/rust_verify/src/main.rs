@@ -529,6 +529,17 @@ pub fn main() {
         None
     };
 
+    if let Some(c) = &verifier.codegraph {
+        if verifier.encountered_vir_error {
+            eprintln!("--codegraph-out: nothing written: verification stopped on a VIR error");
+        } else if let Err(e) =
+            rust_verify::codegraph_out::write(c, &verifier.func_fails, &verifier.func_checked)
+        {
+            eprintln!("--codegraph-out: could not write {}: {e}", c.dir);
+            std::process::exit(1);
+        }
+    }
+
     if verifier.args.output_json {
         // Render function verification details as JSON.
         let mut func_details: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();

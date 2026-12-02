@@ -305,6 +305,8 @@ pub struct Verifier {
     pub count_errors: u64,
     /// Functions that failed to verify
     pub func_fails: HashSet<Fun>,
+    /// Functions for which at least one query was sent to the prover
+    pub func_checked: HashSet<Fun>,
     pub args: Args,
     pub user_filter: Option<UserFilter>,
     pub(crate) verus_items: Option<Arc<VerusItems>>,
@@ -332,6 +334,9 @@ pub struct Verifier {
     /// Each local function's path as rustc prints it (`def_path_str`), which, unlike the
     /// name Verus reports, tells apart e.g. the methods of two impls of one trait for one type
     pub func_def_paths: HashMap<Fun, String>,
+    /// With `--codegraph-out`: the local crate's name and one row per local exec and proof
+    /// function, collected on the rustc thread, where spans can be resolved
+    pub codegraph: Option<crate::codegraph_out::CodegraphCrate>,
     /// Errors to report after verification has run
     deferred_errors: Arc<Mutex<Vec<VirErr>>>,
 
@@ -513,6 +518,7 @@ impl Verifier {
             count_verified: 0,
             count_errors: 0,
             func_fails: HashSet::new(),
+            func_checked: HashSet::new(),
             args,
             user_filter: None,
             verus_items: None,
@@ -528,6 +534,7 @@ impl Verifier {
 
             func_details: Arc::new(Mutex::new(HashMap::new())),
             func_def_paths: HashMap::new(),
+            codegraph: None,
             deferred_errors: Arc::new(Mutex::new(Vec::new())),
 
             dep_tracker: if via_cargo_args.is_some() { Some(dep_tracker) } else { None },
@@ -563,6 +570,7 @@ impl Verifier {
             count_verified: 0,
             count_errors: 0,
             func_fails: HashSet::new(),
+            func_checked: HashSet::new(),
             args: self.args.clone(),
             user_filter: self.user_filter.clone(),
             verus_items: self.verus_items.clone(),
@@ -578,6 +586,7 @@ impl Verifier {
 
             func_details: Arc::new(Mutex::new(HashMap::new())),
             func_def_paths: HashMap::new(),
+            codegraph: None,
             deferred_errors: Arc::new(Mutex::new(Vec::new())),
 
             via_cargo_args: self.via_cargo_args.clone(),
@@ -607,6 +616,7 @@ impl Verifier {
         self.count_verified += other.count_verified;
         self.count_errors += other.count_errors;
         self.func_fails.extend(other.func_fails);
+        self.func_checked.extend(other.func_checked);
         self.time_vir += other.time_vir;
         self.time_vir_rust_to_vir += other.time_vir_rust_to_vir;
         self.bucket_stats.extend(other.bucket_stats);
@@ -819,6 +829,7 @@ impl Verifier {
             );
             (std::time::Duration::from_secs(2), report_fn)
         };
+        self.func_checked.insert(context.fun.clone());
         let is_check_valid = matches!(**command, CommandX::CheckValid(_));
         let time0 = Instant::now();
         #[cfg(feature = "singular")]
@@ -900,6 +911,7 @@ impl Verifier {
                 | ValidityResult::Invalid(_, error @ None, _) => {
                     if is_first_check && level == Some(MessageLevel::Error) {
                         self.count_errors += 1;
+                        self.func_fails.insert(context.fun.clone());
                         invalidity = true;
                     }
                     if self.expand_flag {
@@ -2834,6 +2846,15 @@ impl Verifier {
         }
 
         self.vir_crate = Some(merged_crate.clone());
+        if let Some(dir) = &self.args.codegraph_out {
+            self.codegraph = Some(crate::codegraph_out::collect(
+                tcx,
+                &ctxt.name_def_id_map.borrow(),
+                &merged_crate,
+                dir,
+                self.args.codegraph_root.as_deref(),
+            ));
+        }
         if self.args.output_json {
             let map = ctxt.name_def_id_map.borrow();
             for function in merged_crate.functions.iter() {
