@@ -21,13 +21,13 @@
 //!
 //! `spec` functions get no row: they are definitions, not obligations.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 
 use rustc_middle::ty::TyCtxt;
-use rustc_span::FileName;
 use rustc_span::def_id::{DefId, LOCAL_CRATE};
+use rustc_span::{FileName, SourceFileHash};
 use vir::ast::{Fun, Krate, Mode, Path};
 
 /// One local exec or proof function, as collected on the rustc thread.
@@ -47,6 +47,9 @@ pub struct CodegraphCrate {
     pub root: PathBuf,
     pub krate: String,
     pub fns: Vec<CodegraphFn>,
+    /// For every file a site names: rustc's hash of the bytes it compiled, taken before any
+    /// normalization, so the output can be refused when the file on disk has changed since.
+    pub sources: BTreeMap<String, SourceFileHash>,
 }
 
 pub(crate) fn collect<'tcx>(
@@ -61,6 +64,7 @@ pub(crate) fn collect<'tcx>(
         None => std::env::current_dir().ok(),
     };
     let mut fns = Vec::new();
+    let mut sources = BTreeMap::new();
     for function in krate.functions.iter() {
         let f = &function.x;
         if f.mode == Mode::Spec {
@@ -78,7 +82,7 @@ pub(crate) fn collect<'tcx>(
             has_spec,
             assumed: f.attrs.is_external_body,
             def_path: tcx.def_path_str(*def_id),
-            site: site(tcx, tcx.source_span(local), root.as_deref()),
+            site: site(tcx, tcx.source_span(local), root.as_deref(), &mut sources),
         });
     }
     CodegraphCrate {
@@ -86,14 +90,19 @@ pub(crate) fn collect<'tcx>(
         root: root.unwrap_or_default(),
         krate: tcx.crate_name(LOCAL_CRATE).to_string(),
         fns,
+        sources,
     }
 }
 
-/// The item's file, relative to `root`, and its byte span within that file.
+/// The item's file, relative to `root`, and its byte span in the original file. rustc's
+/// positions refer to the source after it strips a BOM and turns CRLF into LF;
+/// `original_relative_byte_pos` maps them back to offsets in the bytes on disk. The file's
+/// source hash is recorded in `sources`.
 fn site<'tcx>(
     tcx: TyCtxt<'tcx>,
     span: rustc_span::Span,
     root: Option<&std::path::Path>,
+    sources: &mut BTreeMap<String, SourceFileHash>,
 ) -> Option<(String, u32, u32)> {
     if span.is_dummy() {
         return None;
@@ -109,7 +118,10 @@ fn site<'tcx>(
     let path = std::path::absolute(&path).ok()?;
     let path = path.strip_prefix(root?).ok()?;
     let path = path.to_str()?.replace('\\', "/");
-    Some((path, lo.pos.0, hi.pos.0))
+    let start = lo.sf.original_relative_byte_pos(span.lo()).0;
+    let end = lo.sf.original_relative_byte_pos(span.hi()).0;
+    sources.insert(path.clone(), lo.sf.src_hash);
+    Some((path, start, end))
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -134,12 +146,26 @@ pub fn verdict(f: &CodegraphFn, fails: &HashSet<Fun>, checked: &HashSet<Fun>) ->
     }
 }
 
-/// Write `<crate>.proofs.tsv` and `<crate>.files.tsv` into the requested directory.
+/// Write `<crate>.proofs.tsv` and `<crate>.files.tsv` into the requested directory. Every file
+/// a site names is read first and checked against the hash of the bytes rustc compiled; if any
+/// has changed since, nothing is written, so a digest never vouches for code that was not
+/// verified.
 pub fn write(
     c: &CodegraphCrate,
     fails: &HashSet<Fun>,
     checked: &HashSet<Fun>,
 ) -> std::io::Result<()> {
+    let mut digests = Vec::new();
+    for (file, hash) in &c.sources {
+        let bytes = std::fs::read(c.root.join(file))?;
+        let unchanged = std::str::from_utf8(&bytes).is_ok_and(|s| hash.matches(s));
+        if !unchanged {
+            return Err(std::io::Error::other(format!(
+                "{file} changed on disk after it was verified"
+            )));
+        }
+        digests.push((file, fnv1a(&bytes)));
+    }
     let dir = std::path::Path::new(&c.dir);
     std::fs::create_dir_all(dir)?;
     let mut rows: Vec<(&CodegraphFn, &'static str)> =
@@ -149,7 +175,6 @@ pub fn write(
     let mut out = Vec::new();
     writeln!(out, "#version 1")?;
     writeln!(out, "#schema verdict\tspec\tmode\tdef_path\tfile\tstart\tend")?;
-    let mut files = BTreeSet::new();
     for (f, verdict) in &rows {
         let spec = if f.has_spec { "SPEC" } else { "NO_SPEC" };
         let mode = match f.mode {
@@ -158,10 +183,7 @@ pub fn write(
             Mode::Spec => continue,
         };
         let site = match &f.site {
-            Some((file, start, end)) => {
-                files.insert(file.clone());
-                format!("{file}\t{start}\t{end}")
-            }
+            Some((file, start, end)) => format!("{file}\t{start}\t{end}"),
             None => "-\t-\t-".to_owned(),
         };
         writeln!(out, "{verdict}\t{spec}\t{mode}\t{}\t{site}", f.def_path)?;
@@ -171,9 +193,8 @@ pub fn write(
     let mut out = Vec::new();
     writeln!(out, "#version 1")?;
     writeln!(out, "#schema path\tfnv64")?;
-    for file in &files {
-        let bytes = std::fs::read(c.root.join(file))?;
-        writeln!(out, "{file}\t{:016x}", fnv1a(&bytes))?;
+    for (file, digest) in &digests {
+        writeln!(out, "{file}\t{digest:016x}")?;
     }
     std::fs::write(dir.join(format!("{}.files.tsv", c.krate)), out)
 }
